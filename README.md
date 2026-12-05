@@ -1,57 +1,64 @@
-# Bluetooth RSSI-Based Distance Measurement System using MSP430
+# 📶 Bluetooth RSSI-Based Distance Measurement — MSP430G2553
 
-## Description
-In this project, the **MSP430G2553** microcontroller and a Bluetooth module are used to estimate the distance to a device with a specific MAC address by measuring the **Received Signal Strength Indicator (RSSI)**. The system communicates via **UART** and displays the estimated distance on an LCD screen. The implementation includes **AT command processing**, **interrupt-driven serial communication**, and the conversion of hexadecimal RSSI data into approximate distance values.
+A proximity meter that finds one specific Bluetooth device among all devices in range and estimates **how far away it is** from the received signal strength. An **MSP430G2553** drives an **HC-05** module in master/inquiry mode over interrupt-driven UART, converts the RSSI of the target MAC address to distance with the **log-distance path-loss model**, and shows the result on a 16×2 LCD with traffic-light LEDs.
 
-## Key Features
-* **Target Specific Tracking:** Filters incoming Bluetooth signals to locate a device with a specific MAC address.
-* **RSSI-Based Ranging:** Converts raw Hexadecimal RSSI values into decimal format to estimate physical distance.
-* **Interrupt-Driven UART:** Utilizes MSP430 hardware interrupts for efficient, non-blocking serial communication.
-* **AT Command Parsing:** Automates the configuration and inquiry process of the Bluetooth module.
-* **Real-Time Feedback:** Displays the calculated distance and connection status on a 16x2 LCD.
+```
+HC-05 (inquiry) ──UART 38400──► MSP430G2553 ──4-bit──► 16x2 LCD  "Distance:  123.456 cm"
+  +INQ:<MAC>,<class>,<RSSI>      RX ISR → buffer           └──► LEDs  red <1 m · yellow 1–2 m · green >2 m
+```
 
-## Hardware Components
-* **Microcontroller:** Texas Instruments MSP430G2553 (LaunchPad)
-* **Wireless Module:** HC-05 / HC-06 Bluetooth Module (Master Mode)
-* **Display:** 16x2 Character LCD (HD44780 Controller)
-* **Power:** 3.3V System Voltage
+## ✨ Features
+* **Target filtering** — scans the inquiry stream for one MAC address (`TARGET_MAC`).
+* **Interrupt-driven UART** — `USCIAB0RX` ISR fills a bounded 80-byte buffer; the main loop never blocks on RX.
+* **AT command automation** — `AT+INQ` / `AT+INQC` cycle, no manual pairing.
+* **RSSI → distance** — 16-bit two's-complement hex RSSI → dBm → distance in cm.
+* **No heap, no stdio** — static buffers and tiny libc replacements, fits comfortably in the G2553's 16 KB flash / 512 B RAM.
 
-## Software & Tools
-* **Language:** Embedded C
-* **IDE:** Code Composer Studio (CCS) / IAR Embedded Workbench
-* **Communication:** UART (9600 Baud Rate)
+## 📐 Distance model
+$$d = 10^{\frac{RSSI_{1m} - RSSI}{10\,n}}\ \text{[m]}$$
 
-## How It Works
-1.  **Initialization:** The MSP430 initializes the UART peripheral, LCD interface, and system clocks.
-2.  **Scanning:** The system sends standard `AT` commands to the Bluetooth module to initiate a device inquiry.
-3.  **Data Processing:**
-    * The Bluetooth module returns a list of devices with MAC addresses and RSSI values.
-    * The **UART Interrupt Service Routine (ISR)** captures the data stream.
-    * The code parses the stream to find the target MAC address.
-4.  **Distance Calculation:**
-    * Once the target is identified, the corresponding RSSI value (in Hex) is extracted.
-    * The value is converted to a distance estimate using a path loss model.
-5.  **Display:** The result is formatted and printed to the LCD screen.
-
-## Distance Calculation Logic
-The system estimates distance using the Log-Distance Path Loss Model:
-
-`d = 10 ^ ((TxPower - RSSI) / (10 * n))`
-
-* **d:** Estimated distance.
-* **TxPower:** RSSI value measured at 1 meter (Calibrated).
-* **n:** Path loss exponent (Environmental constant, typically 2-4).
-
-## Pin Configuration (Example)
-| MSP430 Pin | Component | Function |
+| Symbol | Meaning | Default |
 | :--- | :--- | :--- |
-| P1.1 (RX) | Bluetooth TX | UART Receive |
-| P1.2 (TX) | Bluetooth RX | UART Transmit |
-| P2.0 | LCD RS | Register Select |
-| P2.1 | LCD EN | Enable Signal |
-| P2.2 - P2.5 | LCD D4-D7 | Data Bus |
+| `REF_RSSI_DBM` | RSSI measured at 1 m (calibrate for your device) | −55 dBm |
+| `PATH_LOSS_N` | Path-loss exponent (2 = free space, 1.6–1.8 indoor line of sight, 3–4 through walls) | 1.8 |
 
-## Future Improvements
-* Integration of a Kalman Filter to reduce RSSI signal noise and improve accuracy.
-* Adding an audible alarm (Buzzer) for proximity alerts.
-* Optimizing code for MSP430 Low Power Modes (LPM).
+## 🔌 Pin map
+| MSP430 | Connected to | Function |
+| :--- | :--- | :--- |
+| P1.1 (UCA0RXD) | HC-05 TX | UART RX |
+| P1.2 (UCA0TXD) | HC-05 RX | UART TX |
+| P2.0 / P2.1 | LCD RS / EN | LCD control |
+| P2.2 – P2.5 | LCD D4 – D7 | 4-bit data bus |
+| P1.0 / P1.3 / P1.6 | Green / Yellow / Red LED | Distance indicator |
+
+## 📁 Repository
+```
+src/main.c       main loop + UART RX interrupt
+src/bt_rssi.c/h  init, UART, RSSI parsing, distance model, LEDs, libc helpers  ← configuration lives in bt_rssi.h
+src/lcd.c/h      HD44780 4-bit driver
+simulation/      Proteus project (micro_project.pdsprj)
+```
+
+## ⚙️ Build
+1. Code Composer Studio → *New CCS Project* → MSP430G2553 → add the files in `src/`.
+2. Set `TARGET_MAC` in `src/bt_rssi.h` to your device's address (as the HC-05 prints it in `+INQ`).
+3. Put the HC-05 into AT mode (hold KEY while powering, 38400 baud) and once run: `AT+ROLE=1`, `AT+INQM=1,9,48` (RSSI mode, 9 devices, ~60 s max), `AT+INIT`.
+4. Flash with the LaunchPad's eZ-FET.
+
+## 🐞 Fixes in this version
+| Problem | Fix |
+| :--- | :--- |
+| `free()` called on a static buffer (undefined behaviour → random resets) | removed |
+| RX ISR wrote past the 80-byte buffer when many devices answered | bounded index, `volatile` counter |
+| LCD cursor called with row 0 → uninitialised DDRAM address | rows/cols validated |
+| Red LED on P2.0 shared the LCD **RS** line | moved to P1.6 |
+| RSSI parsed at a fixed offset (+22) and converted with `−65535` | field located after the 2nd comma, proper `int16_t` cast |
+| Empty target MAC → endless inquiry loop | `TARGET_MAC` define; not-found returns −1 (index 0 is valid) |
+| `#include "LCD.h"` failed on case-sensitive file systems | `lcd.h` |
+| README said 9600 baud, code ran at 38400 | documented 38400 |
+
+## 🔭 Possible improvements
+Kalman / moving-median filtering of RSSI, a buzzer for proximity alarms, LPM3 sleep between inquiries.
+
+## 👤 Author
+**Mert Konyar** · [Portfolio](https://mert-portfolio.web.app/) · [GitHub](https://github.com/lThePhysicist)
